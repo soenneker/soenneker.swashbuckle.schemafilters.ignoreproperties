@@ -2,6 +2,7 @@
 using System.Diagnostics.CodeAnalysis;
 using Swashbuckle.AspNetCore.SwaggerGen;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Text.Json.Serialization;
 using Microsoft.OpenApi;
 using Soenneker.Swashbuckle.Attributes.IgnoreProperty;
@@ -19,11 +20,12 @@ namespace Soenneker.Swashbuckle.SchemaFilters.IgnoreProperties;
 /// </remarks>
 public sealed class IgnorePropertiesSchemaFilter : ISchemaFilter
 {
-    private readonly Func<Type, IEnumerable<string>> _ignoredNames;
+    private static readonly ConditionalWeakTable<Type, string[]> _cache = new();
+    private readonly Func<Type, string[]> _ignoredNames;
 
     /// <summary>Discovers ignored properties at runtime.</summary>
     [RequiresUnreferencedCode("Runtime schema discovery requires preserved properties. Supply explicit ignored JSON names when trimming.")]
-    public IgnorePropertiesSchemaFilter() => _ignoredNames = Discover;
+    public IgnorePropertiesSchemaFilter() => _ignoredNames = static type => _cache.GetValue(type, Discover);
 
     /// <summary>Uses an explicit type-to-ignored-JSON-names map without reflection.</summary>
     public IgnorePropertiesSchemaFilter(IReadOnlyDictionary<Type, IReadOnlyList<string>> ignoredNames)
@@ -34,9 +36,9 @@ public sealed class IgnorePropertiesSchemaFilter : ISchemaFilter
     }
 
     [RequiresUnreferencedCode("Runtime schema discovery requires preserved properties.")]
-    private static IEnumerable<string> Discover(Type type) => type.GetProperties()
+    private static string[] Discover(Type type) => type.GetProperties()
         .Where(property => property.GetCustomAttribute<OpenApiIgnoreProperty>() is not null)
-        .Select(property => property.GetCustomAttribute<JsonPropertyNameAttribute>()?.Name ?? property.Name);
+        .Select(property => property.GetCustomAttribute<JsonPropertyNameAttribute>()?.Name ?? property.Name).ToArray();
 
     /// <summary>
     /// Applies the filter by removing properties from the generated OpenAPI schema
@@ -54,10 +56,14 @@ public sealed class IgnorePropertiesSchemaFilter : ISchemaFilter
             if (mutable.Properties.Remove(jsonName))
                 continue;
 
-            string? caseAdjustedName = mutable.Properties.Keys.FirstOrDefault(name => string.Equals(name, jsonName, StringComparison.OrdinalIgnoreCase));
+            foreach (string name in mutable.Properties.Keys)
+            {
+                if (!string.Equals(name, jsonName, StringComparison.OrdinalIgnoreCase))
+                    continue;
 
-            if (caseAdjustedName is not null)
-                mutable.Properties.Remove(caseAdjustedName);
+                mutable.Properties.Remove(name);
+                break;
+            }
         }
     }
 }
