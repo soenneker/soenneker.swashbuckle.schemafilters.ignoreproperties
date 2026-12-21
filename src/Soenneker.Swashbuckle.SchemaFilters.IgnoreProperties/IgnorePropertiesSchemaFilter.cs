@@ -72,11 +72,11 @@ public sealed class IgnorePropertiesSchemaFilter : ISchemaFilter
             if (mutable.Properties.GetType() == typeof(Dictionary<string, IOpenApiSchema>))
             {
                 var properties = (Dictionary<string, IOpenApiSchema>)mutable.Properties;
-                foreach (string name in properties.Keys)
+                foreach (var property in properties)
                 {
-                    if (string.Equals(name, jsonName, StringComparison.OrdinalIgnoreCase))
+                    if (string.Equals(property.Key, jsonName, StringComparison.OrdinalIgnoreCase))
                     {
-                        properties.Remove(name);
+                        properties.Remove(property.Key);
                         break;
                     }
                 }
