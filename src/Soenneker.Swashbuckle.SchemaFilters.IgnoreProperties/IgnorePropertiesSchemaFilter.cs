@@ -26,7 +26,8 @@ public sealed class IgnorePropertiesSchemaFilter : ISchemaFilter
 
     /// <summary>Discovers ignored properties at runtime.</summary>
     [RequiresUnreferencedCode("Runtime schema discovery requires preserved properties. Supply explicit ignored JSON names when trimming.")]
-    public IgnorePropertiesSchemaFilter() => _discover = static type => _cache.GetValue(type, Discover);
+    public IgnorePropertiesSchemaFilter() => _discover = static type =>
+        _cache.TryGetValue(type, out string[]? names) ? names : _cache.GetValue(type, Discover);
 
     /// <summary>Uses an explicit type-to-ignored-JSON-names map without reflection.</summary>
     public IgnorePropertiesSchemaFilter(IReadOnlyDictionary<Type, IReadOnlyList<string>> ignoredNames)
@@ -43,9 +44,21 @@ public sealed class IgnorePropertiesSchemaFilter : ISchemaFilter
     }
 
     [RequiresUnreferencedCode("Runtime schema discovery requires preserved properties.")]
-    private static string[] Discover(Type type) => type.GetProperties()
-        .Where(property => property.GetCustomAttribute<OpenApiIgnoreProperty>() is not null)
-        .Select(property => property.GetCustomAttribute<JsonPropertyNameAttribute>()?.Name ?? property.Name).ToArray();
+    private static string[] Discover(Type type)
+    {
+        List<string>? names = null;
+        foreach (PropertyInfo property in type.GetProperties())
+        {
+            // PropertyInfo ignores inheritance in IsDefined. Overrides still need the inherited lookup.
+            if (!property.IsDefined(typeof(OpenApiIgnoreProperty), inherit: false) &&
+                ((property.GetMethod ?? property.SetMethod)?.IsVirtual != true || property.GetCustomAttribute<OpenApiIgnoreProperty>() is null))
+                continue;
+
+            (names ??= []).Add(property.GetCustomAttribute<JsonPropertyNameAttribute>()?.Name ?? property.Name);
+        }
+
+        return names?.ToArray() ?? [];
+    }
 
     /// <summary>
     /// Applies the filter by removing properties from the generated OpenAPI schema
@@ -64,14 +77,18 @@ public sealed class IgnorePropertiesSchemaFilter : ISchemaFilter
         else if (!_ignoredNames.TryGetValue(context.Type, out names))
             return;
 
-        foreach (string jsonName in names)
-        {
-            if (mutable.Properties.Remove(jsonName))
-                continue;
+        if (names.Length == 0)
+            return;
 
-            if (mutable.Properties.GetType() == typeof(Dictionary<string, IOpenApiSchema>))
+        if (mutable.Properties.GetType() == typeof(Dictionary<string, IOpenApiSchema>))
+        {
+            var properties = (Dictionary<string, IOpenApiSchema>)mutable.Properties;
+            bool ignoreCase = ReferenceEquals(properties.Comparer, StringComparer.OrdinalIgnoreCase);
+            foreach (string jsonName in names)
             {
-                var properties = (Dictionary<string, IOpenApiSchema>)mutable.Properties;
+                if (properties.Remove(jsonName) || ignoreCase || properties.Count == 0)
+                    continue;
+
                 foreach (var property in properties)
                 {
                     if (string.Equals(property.Key, jsonName, StringComparison.OrdinalIgnoreCase))
@@ -80,8 +97,14 @@ public sealed class IgnorePropertiesSchemaFilter : ISchemaFilter
                         break;
                     }
                 }
-                continue;
             }
+            return;
+        }
+
+        foreach (string jsonName in names)
+        {
+            if (mutable.Properties.Remove(jsonName))
+                continue;
 
             foreach (string name in mutable.Properties.Keys)
             {
